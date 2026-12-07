@@ -30,20 +30,31 @@ class AntBehavior:
         self.max_pheromone = 50.0
         self.diffusion_sigma = 0.1
         self.target_reach_distance = 50.0
-        self.home_reach_distance = 50.0
+        self.home_reach_distance = 10.0
         self.random_turn_probability = 0.01
 
     @staticmethod
     def _as_points(points, name: str) -> NDArray[np.float32]:
         if points is None:
             return np.empty((0, 2), dtype=np.float32)
+
         arr = np.asarray(points, dtype=np.float32)
+
         if arr.size == 0:
             return np.empty((0, 2), dtype=np.float32)
+
+        # Accept a single point, e.g. home = (x, y)
+        if arr.ndim == 1:
+            if arr.shape[0] < 2:
+                raise ValueError(f"{name} must have shape (2,), (N, 2), or (N, 3).")
+            arr = arr.reshape(1, -1)
+
         if arr.ndim != 2 or arr.shape[1] < 2:
-            raise ValueError(f"{name} must have shape (N, 2) or (N, 3).")
+            raise ValueError(f"{name} must have shape (2,), (N, 2), or (N, 3).")
+
         if not np.all(np.isfinite(arr[:, :2])):
             raise ValueError(f"{name} contains NaN or infinity.")
+
         return arr[:, :2]
 
     def candidate_points_xy(
@@ -95,34 +106,91 @@ class AntBehavior:
             valid &= distance > 0
         return np.column_stack((xx[valid], yy[valid])).astype(np.int32)
 
-    def find_best_dir(self, grid, sx, sy, velocity, max_dist=50, home = None):
+    def find_best_dir(self, grid, sx, sy, velocity, max_dist=20, avoid=None):
+
+        velocity = np.asarray(velocity, dtype=np.float32)
+        speed = np.linalg.norm(velocity)
+
+        if speed < 1e-6:
+            return velocity, 0.0
+
+        if avoid is not None:
+            avoid = np.asarray(avoid, dtype=np.float32)
+
+            if avoid.size == 0:
+                avoid_direction = velocity / speed
+            else:
+                avoid = avoid.reshape(-1, 2)
+
+                # Find the closest avoidance point.
+                differences = avoid - np.array(
+                    [sx, sy], dtype=np.float32
+                )
+
+                distances = np.linalg.norm(differences, axis=1)
+
+                closest_index = np.argmin(distances)
+
+                avoid_dist = float(distances[closest_index])
+
+                if avoid_dist > 1e-6:
+                    avoid_direction = (
+                        -differences[closest_index] / avoid_dist
+                    )
+                else:
+                    avoid_direction = velocity / speed
+        else:
+            avoid_direction = velocity / speed
+
         if grid is None or grid.size == 0:
-            return np.asarray(velocity, dtype=np.float32), 0.0
+            return avoid_direction * speed, 0.0
 
         height, width = grid.shape
+
         best_value = float("-inf")
-        best_velocity = np.asarray(velocity, dtype=np.float32)
-        for candidate_velocity in vel_dir_iterator(velocity):
-            vx, vy = candidate_velocity
+        best_velocity = None
+
+        for candidate_velocity in vel_dir_iterator(avoid_direction):
+
+            candidate_velocity = np.asarray(
+                candidate_velocity, dtype=np.float32
+            )
+
+            candidate_direction = candidate_velocity / (
+                np.linalg.norm(candidate_velocity) + 1e-6
+            )
+
+            # Reject directions pointing towards home.
+            direction_dot = np.dot(candidate_direction, avoid_direction)
+
+            if direction_dot < 0:
+                continue
+
             points = self.candidate_points_xy(
                 sx=sx,
                 sy=sy,
-                vx=vx,
-                vy=vy,
+                vx=candidate_velocity[0],
+                vy=candidate_velocity[1],
                 half_angle_rad=math.radians(30),
                 width=width,
                 height=height,
                 max_dist=max_dist,
                 include_origin=False,
             )
-            if len(points):
-                # Candidate points are (x, y); NumPy grid indexing is [y, x].
-                score = float(np.sum(grid[points[:, 1], points[:, 0]]))
-            else:
-                score = 0.0
+
+            score = (
+                float(np.sum(grid[points[:, 1], points[:, 0]]))
+                if len(points) else 0.0
+            )
+
             if score > best_value:
                 best_value = score
-                best_velocity = np.asarray(candidate_velocity, dtype=np.float32)
+                best_velocity = candidate_direction * speed
+
+        if best_velocity is None:
+            best_velocity = avoid_direction * speed
+            best_value = 0.0
+
         return best_velocity, best_value
 
     def _random_velocity(self) -> NDArray[np.float32]:
@@ -135,7 +203,7 @@ class AntBehavior:
         speed = np.random.uniform(20.0, 30.0)
         return (direction * speed).astype(np.float32)
 
-    def search_food(self, targets, position, velocity, grid):
+    def search_food(self, targets, position, velocity, grid, avoid=None):
         target_points = self._as_points(targets, "targets")
         reached = False
         if len(target_points):
@@ -143,7 +211,7 @@ class AntBehavior:
             reached = bool(np.any(distances < self.target_reach_distance))
 
         best_velocity, best_value = self.find_best_dir(
-            grid, float(position[0]), float(position[1]), velocity, max_dist=50
+            grid, float(position[0]), float(position[1]), velocity, max_dist=20, avoid=avoid
         )
         if best_value > 1e-6:
             return best_velocity, reached, True
@@ -151,21 +219,21 @@ class AntBehavior:
             return self._random_velocity(), reached, False
         return np.asarray(velocity, dtype=np.float32), reached, False
 
-    def go_to_nest(self, position, velocity, home):
-        if home is None:
+    def go_to_nest(self, position, velocity, avoid):
+        if avoid is None:
             return np.asarray(velocity, dtype=np.float32), False
-        home_point = np.asarray(home, dtype=np.float32)
-        if home_point.shape != (2,):
-            raise ValueError("home must be a single (x, y) coordinate.")
+        avoid_point = np.asarray(avoid, dtype=np.float32)
+        if avoid_point.shape != (2,):
+            raise ValueError("avoid must be a single (x, y) coordinate.")
 
-        home_diff = home_point - position[:2]
-        home_distance = float(np.linalg.norm(home_diff))
-        reached = home_distance < self.home_reach_distance
-        if reached or home_distance < 1e-8:
+        avoid_diff = avoid_point - position[:2]
+        avoid_distance = float(np.linalg.norm(avoid_diff))
+        reached = avoid_distance < self.home_reach_distance
+        if reached or avoid_distance < 1e-8:
             return np.asarray(velocity, dtype=np.float32), reached
 
         speed = float(np.linalg.norm(velocity))
-        direction = home_diff / home_distance
+        direction = avoid_diff / avoid_distance
         return (speed * direction).astype(np.float32), reached
 
     def update_velocities(
@@ -216,6 +284,7 @@ class AntBehavior:
                     position=position,
                     velocity=velocity,
                     grid=grid,
+                    avoid=home
                 )
                 if reached:
                     goal[n] = 1
@@ -224,17 +293,19 @@ class AntBehavior:
                 else:
                     goal[n] = 0
             else:
-                new_velocity[n], reached_home = self.go_to_nest(
-                    position=position,
-                    velocity=velocity,
-                    home=home,
-                )
+                new_velocity[n], reached, found_scent = self.search_food(
+                                    targets=home,
+                                    position=position,
+                                    velocity=velocity,
+                                    grid=grid,
+                                    avoid=targets
+                                )
                 if grid is not None:
                     grid[y, x] = min(
                         float(grid[y, x]) + self.pheromone_deposition,
                         self.max_pheromone,
                     )
-                if reached_home:
+                if reached:
                     goal[n] = 0
 
             # Optional mouse interaction: +1 attracts, -1 repels.
