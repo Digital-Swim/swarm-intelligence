@@ -11,6 +11,7 @@ class Config(Configuration):
     initial_obstacles: int = 0
     initial_targets: int = 1
     init_grid:bool = True
+    home_position:tuple[int, int] = (500,300)
     
     # Initial state only; implement your own dynamics in behavior.py
     initial_speed_min: float = 35.0
