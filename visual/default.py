@@ -7,7 +7,9 @@ class Configuration:
     initial_particles: int = 50
     initial_obstacles: int = 21
     initial_targets: int = 0
-
+    init_grid:bool = False 
+    home_position:tuple[int, int] = (0,0)
+    
     # Bounds are ((x_min, x_max), (y_min, y_max)); None uses the full canvas.
     particle_spawn_bounds: tuple[tuple[float, float], tuple[float, float]] | None = None
     obstacle_spawn_bounds: tuple[tuple[float, float], tuple[float, float]] | None = None

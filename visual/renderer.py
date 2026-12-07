@@ -17,7 +17,8 @@ class Renderer:
     def clear(self):
         self.trails.fill((0, 0, 0, 0))
 
-    def draw(self, screen, positions, velocities, obstacles, targets=None, grid=None):
+    def draw(self, screen, positions, velocities, obstacles, targets=None, grid=None, home=None, goal=None):
+        
         screen.fill(self.cfg.background)
 
         if grid is not None:
@@ -53,7 +54,15 @@ class Renderer:
                     + t * (self.cfg.max_particle_brightness
                            - self.cfg.min_particle_brightness)
                 )
-                color = (int(b * 0.55), int(b * 0.82), b, 220)
+                # if goal at index corresponding to position index is 1 then green else white 
+                n = np.where((positions == [x, y]).all(axis=1))[0][0]  # Get the index of the current position
+                if goal is not None and goal[n] == 1:
+                    color = (0, 255, 0, 220)
+                elif goal is not None and goal[n] == 2:
+                    color = (255, 0, 0, 220)
+                else:
+                    color = (int(b * 0.55), int(b * 0.82), b, 220)
+
                 pygame.draw.circle(
                     self.trails,
                     color,
@@ -89,3 +98,11 @@ class Renderer:
                     self.cfg.target_radius,
                 )
 
+        if home is not None:
+            pygame.draw.circle(
+                screen,
+                (255, 255, 0),
+                (int(home[0]), int(home[1])),
+                self.cfg.target_radius,
+            )
+        

@@ -63,7 +63,9 @@ def run(behavior:SwarmBehavior, config:Configuration | None = None ):
             sim.velocities,
             sim.obstacles,
             targets=sim.targets,
-            grid=behavior.get_grid(), #type:ignore
+            grid=sim.grid,
+            home=(400, 250),
+            goal=sim.goal
         )
 
         status = "PAUSED" if paused else "RUNNING"

@@ -12,6 +12,9 @@ class SwarmBehavior(Protocol):
         mouse_position: NDArray[np.float32],
         mouse_mode: int,
         bounds: tuple[int, int],
+        grid:NDArray[np.float32] | None = None,
         targets: NDArray[np.float32] | None = None,
+        home:tuple[int, int] | None = None,
+        goal: NDArray[np.int32] | None = None
     ) -> NDArray[np.float32]:
         ...

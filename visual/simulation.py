@@ -46,6 +46,7 @@ class Simulation:
             self.cfg.particle_spawn_bounds,
             self.cfg.initial_particle_positions,
         )
+        self.home_position = self.cfg.home_position 
         self.obstacles = self._create_initial_positions(
             self.cfg.initial_obstacles,
             self.cfg.obstacle_spawn_bounds,
@@ -66,6 +67,13 @@ class Simulation:
             np.cos(angles) * speeds,
             np.sin(angles) * speeds,
         )).astype(np.float32)
+        
+        self.grid = np.zeros(
+                (self.cfg.width, self.cfg.height),
+                dtype=float
+        ) if self.cfg.init_grid else None
+        
+        self.goal = np.zeros(self.positions.shape[0], dtype=int)
 
     def add_particles(self, amount):
         amount = max(0, int(amount))
@@ -102,6 +110,9 @@ class Simulation:
             mouse_position=np.asarray(mouse_position, dtype=np.float32),
             mouse_mode=mouse_mode,  # 0 none, +1 attract, -1 repel
             bounds=(self.cfg.width, self.cfg.height),
+            grid = self.grid,
+            home = self.home_position,
+            goal = self.goal
         )
 
         # Integrate the velocities returned by your behavior module.

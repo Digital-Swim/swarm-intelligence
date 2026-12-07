@@ -1,3 +1,5 @@
+import math
+
 from scipy.ndimage import gaussian_filter
 import numpy as np
 from numpy.typing import NDArray
@@ -12,63 +14,180 @@ MAX_FORCE = 50
 MAX_SPEED = 100
 ALIGNMENT_WEIGHT  = 0.0
 RANDOM_WEIGHT = 0.5
+import math
+import numpy as np
 
+
+def vel_dir_iterator(velocity):
+    for theta in [45,0,-45]:
+        radien = math.radians(theta)
+        yield rotate_velocity(vx=velocity[0], vy=velocity[1],delta_rad=radien)
+
+def rotate_velocity(vx: float, vy: float, delta_rad: float) -> tuple[float, float]:
+  """Rotate (vx, vy) by delta_rad, preserving speed."""
+  c = math.cos(delta_rad)
+  s = math.sin(delta_rad)
+  return (vx * c - vy * s, vx * s + vy * c)
+
+
+def print_colored_grid(
+    grid: np.ndarray,
+    points: np.ndarray,
+    origin: tuple[int, int] | None = None,
+    selected_color: str = "\033[1;32m",  # bold green
+    origin_color: str = "\033[1;33m",  # bold yellow
+) -> None:
+  reset = "\033[0m"
+  selected_set = {(int(x), int(y)) for x, y in points}
+
+  # Column width based on largest value so columns stay aligned
+  max_val = int(np.max(grid)) if grid.size else 0
+  min_val = int(np.min(grid)) if grid.size else 0
+  width = max(len(str(max_val)), len(str(min_val))) + 1
+
+  rows, cols = grid.shape
+  for r in range(rows):
+    row_cells = []
+    for c in range(cols):
+      cell_str = f"{int(grid[r, c]):>{width}}"
+      coord = (c, r)  # (x, y) -> (col, row)
+
+      if origin is not None and coord == (int(origin[0]), int(origin[1])):
+        row_cells.append(f"{origin_color}{cell_str}{reset}")
+      elif coord in selected_set:
+        row_cells.append(f"{selected_color}{cell_str}{reset}")
+      else:
+        row_cells.append(cell_str)
+
+    print(" ".join(row_cells))
+    
 class AntBehavior:
   
     def __init__(self) -> None:
-        self.evaporation_rate = 0.1
+        self.evaporation_rate = 0.05
         self.pheromone_deposition = 1
         self.max_pheromone = 50
         self.diffusion_sigma = 0.1
-        self.grid = np.zeros((1101, 751))
 
+
+    def candidate_points_xy(self,
+        sx: float,
+        sy: float,
+        vx: float,
+        vy: float,
+        half_angle_rad: float,
+        width: int,
+        height: int,
+        max_dist: float | None = None,
+        include_origin: bool = False,
+    ) -> np.ndarray:
+        speed = math.hypot(vx, vy)
+        if speed == 0.0:
+            raise ValueError("Velocity vector (vx, vy) cannot be zero.")
+
+        ux, uy = vx / speed, vy / speed
+        cos_thresh = math.cos(half_angle_rad) - 1e-9
+
+        if max_dist is not None:
+            x_min = max(0, math.ceil(sx - max_dist))
+            x_max = min(width - 1, math.floor(sx + max_dist))
+            y_min = max(0, math.ceil(sy - max_dist))
+            y_max = min(height - 1, math.floor(sy + max_dist))
+        else:
+            x_min, x_max = 0, width - 1
+            y_min, y_max = 0, height - 1
+
+        if x_min > x_max or y_min > y_max:
+            return np.empty((0, 2), dtype=float)
+
+        xx, yy = np.meshgrid(
+            np.arange(x_min, x_max + 1),
+            np.arange(y_min, y_max + 1),
+            indexing="xy",
+        )
+
+        dx = xx - sx
+        dy = yy - sy
+        dist = np.hypot(dx, dy)
+        dot = dx * ux + dy * uy
+
+        valid = dot >= dist * cos_thresh
+        if max_dist is not None:
+            valid &= dist <= max_dist
+
+        if include_origin:
+            valid |= dist == 0
+        else:
+            valid &= dist > 0
+
+        # Returns array of shape (K, 2) with columns [x, y]
+        return np.column_stack((xx[valid], yy[valid]))
     
-    def get_grid(self):
-        return self.grid
+    def test(self):
+        g = np.array([
+            [10, 11, 12, 13, 14, 15],
+            [20, 21, 22, 23, 24, 25],
+            [30, 31, 32, 33, 34, 35],
+            [40, 41, 42, 43, 44, 45],
+            [50, 51, 52, 53, 54, 55],
+        ])
 
-    def limit(self, value, max):
-        mag = np.linalg.norm(value)
-        if mag > max:
-            return (value / mag) * max
-        return value
-    
-    def steering_force(self, target_velocity, current_velocity):
-        if np.linalg.norm(target_velocity) < 1e-6:
-            return np.zeros(2)
-        desired = target_velocity / np.linalg.norm(target_velocity) * MAX_SPEED
-        return self.limit(desired - current_velocity, MAX_FORCE)
-    
-    def get_nearest_high_value_pos(self, position):
+        velocity = rotate_velocity(0,2, math.radians(0))
+        half_angle = math.radians(22.5)  # 90 deg half-angle (180 deg forward cone)
+        position = (2, 2)  # (sx, sy) -> x=2 (col 2), y=3 (row 3)
+        sx, sy = position
+        max_dist = 3
+        
+        for v in vel_dir_iterator(velocity=velocity):
+            vx, vy = v
+            height, width = g.shape  # height = 4 (rows), width = 6 (cols)
 
-        x, y = map(int, position)
+            points = self.candidate_points_xy(
+                sx=sx,
+                sy=sy,
+                vx=vx,
+                vy=vy,
+                half_angle_rad=half_angle,
+                width=width,
+                height=height,
+                max_dist=max_dist,
+                include_origin=False,
+            )
+            print("\nOriginal array with selected cone cells highlighted:")
+            print_colored_grid(g, points, origin=position)
+            
+            
+    def find_best_dir(self, grid, sx, sy, velocity, max_dist=2):
+        
+        half_angle = math.radians(30)  # 90 deg half-angle (180 deg forward cone)
+        best_val = float('-inf')
+        best_vel = velocity
+        for v in vel_dir_iterator(velocity=velocity):
+            vx, vy = v
+            height, width = grid.shape  # height = 4 (rows), width = 6 (cols)
 
-        best_value = float('-inf')
-        best_pos = None
+            points = self.candidate_points_xy(
+                sx=sx,
+                sy=sy,
+                vx=vx,
+                vy=vy,
+                half_angle_rad=half_angle,
+                width=width,
+                height=height,
+                max_dist=max_dist,
+                include_origin=False,
+            )
+            s = 0.0
+            for c, r in points:
+                s = s + grid[r, c]
 
-        for dx in [-1, 0, 1]:
-            for dy in [-1, 0, 1]:
-
-                if dx == 0 and dy == 0:
-                    continue
-
-                nx = x + dx
-                ny = y + dy
-
-                if not (0 <= nx < self.grid.shape[0]):
-                    continue
-
-                if not (0 <= ny < self.grid.shape[1]):
-                    continue
-
-                current_value = self.grid[nx, ny]
-
-                if current_value > best_value:
-                    best_value = current_value
-                    best_pos = (nx, ny)
-
-        return best_pos, best_value
-    
-
+            if s > best_val:
+                best_val = s
+                best_vel = v
+        
+        #print(best_vel)
+        return best_vel, best_val
+                    
     def find_best_8way_step(self,grid, x, y, filter_radius=1):
         """
         Finds the best 8-way neighboring cell to move to based on local neighborhood values.
@@ -123,53 +242,7 @@ class AntBehavior:
                 best_dx, best_dy = dx, dy
                 
         return best_dx, best_dy
-
-    def update_velocities1(
-        self,
-        positions: NDArray[np.float32],
-        velocities: NDArray[np.float32],
-        obstacles: NDArray[np.float32],
-        dt: float,
-        mouse_position: NDArray[np.float32],
-        mouse_mode: int,
-        bounds: tuple[int, int],
-        targets: NDArray[np.float32] | None = None,
-    ) -> NDArray[np.float32]:
-            
-            N = len(positions)
-            new_vel = velocities.copy()
-            
-            # Removing points from grid 
-            #self.grid = np.maximum(self.grid - self.evaporation_rate, 0)
-            self.grid = gaussian_filter(
-                self.grid,
-                sigma=self.diffusion_sigma
-            )
-            self.grid *= np.exp(-self.evaporation_rate * dt)
-            
-            for n in range(N):
-                position = positions[n]
-                x, y =  position.astype(int)
-                
-                # Towards best 
-                best_pos = self.get_nearest_high_value_pos((x,y))
-                alignment = self.steering_force(best_pos - position, velocities[n])
-                
-                # Random exploration
-                random_position = np.array([
-                    np.random.uniform(x - 1.0, x + 1.0),
-                    np.random.uniform(y - 1.0, y + 1.0)
-                ])
-                                                                        
-                random_force = self.steering_force(random_position - position, velocities[n])
-                
-                acceleration = alignment * ALIGNMENT_WEIGHT + random_force * RANDOM_WEIGHT
-                new_vel[n] += acceleration
-                self.grid[x, y] = 1
-                                                        
-            return new_vel
      
-        
     def update_velocities(
            self,
            positions: NDArray[np.float32],
@@ -179,81 +252,100 @@ class AntBehavior:
            mouse_position: NDArray[np.float32],
            mouse_mode: int,
            bounds: tuple[int, int],
+           grid:NDArray[np.float32] | None = None,
            targets: NDArray[np.float32] | None = None,
+           home:tuple[int, int] | None = None,
+           goal: NDArray[np.int32] | None = None
        ) -> NDArray[np.float32]:
-        
+                    
         new_velocity = velocities.copy()
-
         N = len(positions)
-
-        # Removing points from grid 
-        #self.grid = np.maximum(self.grid - self.evaporation_rate, 0)
         
-        self.grid = gaussian_filter(
-                self.grid,
-                sigma=self.diffusion_sigma
-            )
-        self.grid *= np.exp(-self.evaporation_rate * dt)
+        grid *= np.exp(-self.evaporation_rate * dt)
         
         for n in range(N):
-
-            # Force is propertional to accelaration which is change in velocity 
             position = positions[n]
+            velocity = velocities[n]
             x, y =  position.astype(int)
-                                    
-            # Look slightly ahead in the direction of current velocity
-            look_ahead_distance = 3.0
-            norm_vel = velocities[n] / (np.linalg.norm(velocities[n]) + 1e-5)
-            ahead_x = int(round(x + norm_vel[0] * look_ahead_distance))
-            ahead_y = int(round(y + norm_vel[1] * look_ahead_distance))
-
-            # Find the best step from that future look-ahead position
-            dx, dy = self.find_best_8way_step(self.grid, ahead_x, ahead_y, 3)
-
-
-            current_vel = velocities[n]
-            current_speed = np.linalg.norm(current_vel)
-
-            if dx != 0 or dy != 0:
-                # Desired heading from the grid
-                target_dir = np.array([dx, dy], dtype=float)
-                target_dir /= np.linalg.norm(target_dir)
+            
+            searching_food = goal[n] == 0 or goal[n] == 2  #type:ignore
+                        
+            if searching_food:
                 
-                # Blend old velocity with new target direction (Inertia factor = 0.7)
-                # This prevents abrupt snapping and keeps them moving smoothly through local bumps
-                new_dir = 0.7 * (current_vel / (current_speed + 1e-5)) + 0.3 * target_dir
-                new_dir /= np.linalg.norm(new_dir)
+                new_velocity[n], reached, found_scent  = self.search_food(targets=targets, position=position, velocity=velocity, grid = grid)
                 
-                new_velocity[n] = current_speed * new_dir
-            else:
-                # If no higher gradient is found, maintain forward momentum instead of stopping!
-                # They coast straight ahead until they catch a new scent gradient.
-                if current_speed > 0:
-                    new_velocity[n] = current_vel
+                if not reached:
+                    if found_scent:
+                        goal[n] = 2 #type:ignore
+                    else:
+                        goal[n] = 0 #type:ignore
                 else:
-                    # Give them a tiny random kick if completely dead-stopped
-                    new_velocity[n] = np.random.randn(2) * 0.5
+                    print("Reached food")
+                    goal[n] = 1 #type:ignore
                     
-                    
-            #best_pos, best_val = self.get_nearest_high_value_pos((x,y))
-            #print(best_val)
-            #if best_val == 0:
-            # Get a random velocity 
-            #r = np.random.randint(1, 300)
-            #if r == 31111:
-                # change velocity 
-            #    new_velocity[n] = np.random.uniform(-1, 1,size=2) * np.random.randint(20, 30)
-            #else:
-            #    # Towards best 
-            #    direction = best_pos - position
-            #    mag_dir = np.linalg.norm(direction)
-            #    new_velocity[n] = np.linalg.norm(velocities[n]) * direction / mag_dir
-                
-            self.grid[x, y] = min(
-                            self.grid[x, y] + self.pheromone_deposition,
-                            self.max_pheromone
-                        )            
+
+            else:
+                new_velocity[n], reached = self.go_to_nest(targets=home, position=position, velocity=velocity, grid = grid, home=home)
+
+                if reached:
+                    print("Reached home")
+                    goal[n] = 0 #type:ignore
+
+                grid[x, y] = 25 #type:ignore
+                #grid[x, y] = min( #type:ignore
+                #                grid[x, y] + self.pheromone_deposition, #type:ignore
+                #                self.max_pheromone
+                #            )
+            
             
         return new_velocity
-           
     
+    
+    # Leave no pheromones trails
+    # Point and go to stroner pheromones + some random valriable also  
+    def search_food(self, targets, position, velocity, grid):
+        diff = targets - position
+        dist = np.linalg.norm(diff)
+
+        close_to_target = (dist < 50)
+        reached = False
+        
+        if np.any(close_to_target):
+            reached = True
+
+        best_vel, best_val  = self.find_best_dir(grid, position[0], position[1], velocity, 7)
+        
+        if best_val > 1e-6:
+                return best_vel, reached , True
+
+        if np.random.random() < 0.01:        
+            return np.random.uniform(-1, 1,size=2) * np.random.randint(20, 30), reached, False
+        else:
+            return velocity, reached, False
+        
+        
+    # Leave  pheromones while every few steps or continues 
+    # Can follow the pheromones if not then random 
+    
+    def go_to_nest(self, targets, position, velocity, grid, home):
+        
+        diff = targets - position
+        dist = np.linalg.norm(diff)
+
+        close_to_target = (dist < 50)
+        reached = False
+        
+        if np.any(close_to_target):
+            reached = True
+        
+        if np.random.random() < 0.01:        
+            return np.random.uniform(-1, 1,size=2) * np.random.randint(20, 30), reached
+        else:
+            home_diff = home - position
+            home_dist = np.linalg.norm(home_diff)
+            home_direction = home_diff / (home_dist + 1e-5)
+                
+            speed = np.linalg.norm(velocity)
+            velocity = speed * home_direction
+            return velocity, reached
+                
