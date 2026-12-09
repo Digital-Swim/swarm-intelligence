@@ -64,7 +64,7 @@ def run(behavior:SwarmBehavior, config:Configuration | None = None ):
             sim.obstacles,
             targets=sim.targets,
             grid=sim.grid,
-            home=(400, 250),
+            home=cfg.home_position,
             goal=sim.goal
         )
 

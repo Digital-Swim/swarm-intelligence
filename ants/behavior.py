@@ -39,7 +39,7 @@ class AntBehavior:
         self.pheromone_deposition = 10.0
         self.max_pheromone = 50.0
         self.diffusion_sigma = 0.1
-        self.target_reach_distance = 50.0
+        self.target_reach_distance = 5.0
         self.home_reach_distance = 10.0
         self.random_turn_probability = 0.01
 
@@ -216,12 +216,13 @@ class AntBehavior:
         sx,
         sy,
         velocity,
-        max_dist=20,
-        avoid=None,
+        max_dist,
+        home,
+        going_home=False,
     ):
 
         # If ant is close to a boundary, ignore all other logic.
-        boundary_margin = self.boundary_margin + 50
+        boundary_margin = self.boundary_margin
 
         if (
             sx <= boundary_margin
@@ -240,50 +241,21 @@ class AntBehavior:
         if speed < 1e-6:
             return velocity, 0.0
 
-        if avoid is not None:
-            avoid = np.asarray(
-                avoid, dtype=np.float32
-            )
+        vel_direction = velocity / speed
 
-            if avoid.size == 0:
-                direction_new = velocity / speed
-
-            else:
-                avoid = avoid.reshape(-1, 2)
-
-                differences = avoid - np.array(
-                    [sx, sy], dtype=np.float32
-                )
-
-                distances = np.linalg.norm(
-                    differences, axis=1
-                )
-
-                closest_index = np.argmin(distances)
-
-                avoid_dist = float(
-                    distances[closest_index]
-                )
-
-                if avoid_dist > 1e-6:
-                    direction_new = (
-                        -differences[closest_index] / avoid_dist
-                    )
-                else:
-                    direction_new = velocity / speed
-
-        else:
-            direction_new = velocity / speed
+        home_direction = home - np.array([sx, sy], dtype=np.float32) 
+        home_distance = float(np.linalg.norm(home_direction)) 
+        home_vector = home_direction / (home_distance + 1e-6)
 
         if grid is None or grid.size == 0:
-            return direction_new * speed, 0.0
+            return vel_direction * speed, 0.0
 
         height, width = grid.shape
 
         best_value = float("-inf")
         best_velocity = None
 
-        for candidate_velocity in vel_dir_iterator(direction_new):
+        for candidate_velocity in vel_dir_iterator(vel_direction):
 
             candidate_velocity = np.asarray(
                 candidate_velocity,
@@ -303,10 +275,14 @@ class AntBehavior:
 
             direction_dot = np.dot(
                 candidate_direction,
-                direction_new,
+                home_vector,
             )
 
-            if direction_dot < 0:
+            # if going home skip the direction that is not pointing to home
+            # else skip the direction that is pointing to home
+            if going_home and direction_dot < 0:
+                continue
+            elif not going_home and direction_dot > 0:
                 continue
 
             points = self.candidate_points_xy(
@@ -332,7 +308,7 @@ class AntBehavior:
                 best_velocity = candidate_direction * speed
 
         if best_velocity is None:
-            best_velocity = direction_new * speed
+            best_velocity = vel_direction * speed
             best_value = 0.0
 
         return best_velocity, best_value
@@ -355,15 +331,8 @@ class AntBehavior:
 
         return (direction * speed).astype(np.float32)
 
-    def walk(
-        self,
-        targets,
-        position,
-        velocity,
-        grid,
-        avoid=None,
-    ):
-
+    def target_reached(self, position, targets):
+        
         target_points = self._as_points(
             targets, "targets"
         )
@@ -382,24 +351,39 @@ class AntBehavior:
                 )
             )
 
+        return reached
+    
+    def walk(
+        self,
+        position,
+        velocity,
+        grid,
+        home,
+        going_home=False,
+    ):
+
         best_velocity, best_value = self.find_best_dir(
             grid,
             float(position[0]),
             float(position[1]),
             velocity,
             max_dist=20,
-            avoid=avoid,
+            home=home,
+            going_home=going_home
+    
         )
 
-        if best_value > 1e-6:
-            return best_velocity, reached, True
+        found_scent = best_value > 1e-6
+        
+        if found_scent:
+            return best_velocity,  found_scent
 
         if np.random.random() < self.random_turn_probability:
-            return self._random_velocity(), reached, False
+            return self._random_velocity(), found_scent
 
         return np.asarray(
             velocity, dtype=np.float32
-        ), reached, False
+        ), found_scent
 
     def update_velocities(
         self,
@@ -482,15 +466,19 @@ class AntBehavior:
             velocity = velocities[n]
 
             if goal[n] != 1:
-
+                
+                reached = self.target_reached(
+                    position, targets
+                )
+                
                 # Searching for food.
-                new_velocity[n], reached, found_scent = (
+                new_velocity[n], found_scent = (
                     self.walk(
-                        targets=targets,
                         position=position,
                         velocity=velocity,
                         grid=grid,
-                        avoid=home,
+                        home=home,
+                        going_home=False
                     )
                 )
 
@@ -505,26 +493,20 @@ class AntBehavior:
 
             else:
 
+                reached = self.target_reached(
+                    position, [home]
+                )
+                
                 # Returning home.
-                new_velocity[n], reached, found_scent = (
+                new_velocity[n], found_scent = (
                     self.walk(
-                        targets=home,
                         position=position,
                         velocity=velocity,
                         grid=grid,
-                        avoid=targets,
+                        home=home,
+                        going_home=True
                     )
                 )
-
-                if self.test_n == 0:
-                    self.test_n = n
-
-                #if n == self.test_n:
-                #    print(
-                #        f"Ant {n}: pos={position}, vel={velocity}, "
-                #        f"new_vel={new_velocity[n]}, reached={reached}, "
-                #        f"found_scent={found_scent}, goal={goal[n]}"
-                #    )
                                                         
                 # Deposit pheromones.
                 if grid is not None:
