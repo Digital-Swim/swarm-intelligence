@@ -23,7 +23,7 @@ def rotate_velocity(
     return vx * c - vy * s, vx * s + vy * c
 
 
-def vel_dir_iterator(velocity, angles=(45, 0, -45)):
+def vel_dir_iterator(velocity, angles=(60, 40, 20, 0, -20, -40, -60)):
     for degrees in angles:
         yield rotate_velocity(
             float(velocity[0]),
@@ -43,6 +43,7 @@ class AntBehavior:
         self.target_reach_distance = 5.0
         self.home_reach_distance = 10.0
         self.random_turn_probability = 0.01
+        self.random_turn_probability_on_pheromone = 0.001
 
         # Boundary steering.
         self.boundary_margin = 35.0
@@ -255,7 +256,8 @@ class AntBehavior:
 
         best_value = float("-inf")
         best_velocity = None
-
+        scores = []
+        velocity_candidates = []
         for candidate_velocity in vel_dir_iterator(vel_direction):
 
             candidate_velocity = np.asarray(
@@ -291,7 +293,7 @@ class AntBehavior:
                 sy=sy,
                 vx=candidate_velocity[0],
                 vy=candidate_velocity[1],
-                half_angle_rad=math.radians(30),
+                half_angle_rad=math.radians(20),
                 width=width,
                 height=height,
                 max_dist=max_dist,
@@ -304,16 +306,32 @@ class AntBehavior:
                 else 0.0
             )
 
-            if score > best_value:
-                best_value = score
-                best_velocity = candidate_direction * speed
+            
+            scores.append(score)
+            velocity_candidates.append(candidate_direction * speed)
 
-        if best_velocity is None:
-            best_velocity = vel_direction * speed
-            best_value = 0.0
 
-        return best_velocity, best_value
-    
+        if len(scores) == 0 :
+            return vel_direction * speed, 0.0
+        
+        # Get indices of the top 2 scores
+        top_2_indices = np.argsort(scores)[-2:]
+
+        # If second-best score is non-zero, choose randomly
+        if len(top_2_indices) > 1 and scores[top_2_indices[1]] != 0:
+            selected_index = random.choice(top_2_indices)
+        else:
+            selected_index = top_2_indices[0]
+            
+        # Get selected velocity
+        selected_velocity = velocity_candidates[selected_index]
+
+        #if best_velocity is None:
+        #    best_velocity = vel_direction * speed
+        #    best_value = 0.0
+
+        return selected_velocity, scores[selected_index]
+
     def _random_velocity(self) -> NDArray[np.float32]:
         direction = np.random.uniform(
             -1.0, 1.0, size=2
@@ -377,6 +395,8 @@ class AntBehavior:
         found_scent = best_value > 1e-6
         
         if found_scent:
+            if np.random.random() < self.random_turn_probability_on_pheromone:
+                return self._random_velocity(), found_scent
             return best_velocity,  found_scent
 
         if np.random.random() < self.random_turn_probability:
@@ -419,7 +439,7 @@ class AntBehavior:
 
         scores = []
         velocity_candidates = []
-        for candidate_velocity in vel_dir_iterator(vel_direction, (0, 45, -45, 90, -90, 135, -135, 180)):
+        for candidate_velocity in vel_dir_iterator(vel_direction, (0, 20, -20, 40, -40, 60, -60, 80, -80, 100, -100, 120, -120, 140, -140, 160, -160, 180)):
 
             candidate_velocity = np.asarray(
                 candidate_velocity,
@@ -444,7 +464,7 @@ class AntBehavior:
                 sy=sy,
                 vx=candidate_velocity[0],
                 vy=candidate_velocity[1],
-                half_angle_rad=math.radians(30),
+                half_angle_rad=math.radians(20),
                 width=width,
                 height=height,
                 max_dist=max_dist,
