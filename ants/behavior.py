@@ -1,5 +1,6 @@
 
 import math
+import random
 from typing import Optional, Tuple
 
 import numpy as np
@@ -22,8 +23,8 @@ def rotate_velocity(
     return vx * c - vy * s, vx * s + vy * c
 
 
-def vel_dir_iterator(velocity):
-    for degrees in (45, 0, -45):
+def vel_dir_iterator(velocity, angles=(45, 0, -45)):
+    for degrees in angles:
         yield rotate_velocity(
             float(velocity[0]),
             float(velocity[1]),
@@ -385,6 +386,93 @@ class AntBehavior:
             velocity, dtype=np.float32
         ), found_scent
 
+    
+    def get_velocity_at_target(self,
+        grid,
+        sx,
+        sy,
+        velocity,
+        max_dist,
+):
+        
+        # Find best direction to follow back 
+        # Traverse all the angle and find all the directions with positive scent or phermone (grid)
+        # Choose randomly from the best directions and return the velocity in that direction
+        
+       
+        velocity = np.asarray(
+            velocity, dtype=np.float32
+        )
+
+        speed = float(np.linalg.norm(velocity))
+
+        if speed < 1e-6:
+            return velocity, 0.0
+
+        vel_direction = velocity / speed
+
+
+        if grid is None or grid.size == 0:
+            return vel_direction * speed, 0.0
+
+        height, width = grid.shape
+
+        scores = []
+        velocity_candidates = []
+        for candidate_velocity in vel_dir_iterator(vel_direction, (0, 45, -45, 90, -90, 135, -135, 180)):
+
+            candidate_velocity = np.asarray(
+                candidate_velocity,
+                dtype=np.float32,
+                
+            )
+
+            candidate_speed = float(
+                np.linalg.norm(candidate_velocity)
+            )
+
+            if candidate_speed < 1e-6:
+                continue
+
+            candidate_direction = (
+                candidate_velocity / candidate_speed
+            )
+
+
+            points = self.candidate_points_xy(
+                sx=sx,
+                sy=sy,
+                vx=candidate_velocity[0],
+                vy=candidate_velocity[1],
+                half_angle_rad=math.radians(30),
+                width=width,
+                height=height,
+                max_dist=max_dist,
+                include_origin=False,
+            )
+
+            score = (
+                float(np.sum(grid[points[:, 1], points[:, 0]]))
+                if len(points)
+                else 0.0
+            )
+            
+            scores.append(score)
+            velocity_candidates.append(candidate_direction * speed)
+
+
+        # Get indices of the top 2 scores
+        top_2_indices = np.argsort(scores)[-2:]
+
+        # Randomly select one of the top 2
+        selected_index = random.choice(top_2_indices)
+
+        # Get selected velocity
+        selected_velocity = velocity_candidates[selected_index]
+
+        return selected_velocity, scores[selected_index]
+        
+        
     def update_velocities(
         self,
         positions: NDArray[np.float32],
@@ -471,6 +559,18 @@ class AntBehavior:
                     position, targets
                 )
                 
+                if reached:
+                    goal[n] = 1
+                    # opposite velocity to go back home
+                    new_velocity[n] = self.get_velocity_at_target(
+                        grid,
+                        float(position[0]),
+                        float(position[1]),
+                        velocity,
+                        max_dist=20,
+                    )[0]
+                    continue
+                
                 # Searching for food.
                 new_velocity[n], found_scent = (
                     self.walk(
@@ -497,6 +597,18 @@ class AntBehavior:
                     position, [home]
                 )
                 
+                if reached:
+                    goal[n] = 0
+                    new_velocity[n] = self.get_velocity_at_target(
+                        grid,
+                        float(position[0]),
+                        float(position[1]),
+                        velocity,
+                        max_dist=20,
+                    )[0]
+                    continue
+                
+                
                 # Returning home.
                 new_velocity[n], found_scent = (
                     self.walk(
@@ -516,41 +628,6 @@ class AntBehavior:
                         self.max_pheromone,
                     )
 
-                if reached:
-                    goal[n] = 0
-
-            # Optional mouse interaction.
-            if mouse_mode in (-1, 1):
-
-                mouse_delta = (
-                    np.asarray(
-                        mouse_position,
-                        dtype=np.float32,
-                    )[:2]
-                    - position[:2]
-                )
-
-                distance = float(
-                    np.linalg.norm(mouse_delta)
-                )
-
-                if distance > 1e-6:
-
-                    mouse_direction = (
-                        mouse_delta / distance
-                    )
-
-                    if mouse_mode == -1:
-                        mouse_direction = -mouse_direction
-
-                    speed = float(
-                        np.linalg.norm(new_velocity[n])
-                    )
-
-                    new_velocity[n] = (
-                        0.8 * new_velocity[n]
-                        + 0.2 * speed * mouse_direction
-                    ).astype(np.float32)
 
             # Apply boundary steering AFTER all other forces.
             new_velocity[n] = self._apply_boundary_steering(
